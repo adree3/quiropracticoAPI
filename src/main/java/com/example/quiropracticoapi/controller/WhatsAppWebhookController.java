@@ -3,6 +3,8 @@ package com.example.quiropracticoapi.controller;
 import com.example.quiropracticoapi.model.Cita;
 import com.example.quiropracticoapi.repository.CitaRepository;
 import com.example.quiropracticoapi.service.impl.WhatsAppCloudService;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -12,10 +14,15 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.LocalDateTime;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.time.LocalDateTime;
 
 @Slf4j
 @RestController
@@ -23,15 +30,30 @@ import java.time.LocalDateTime;
 @Tag(name = "WhatsApp Webhooks", description = "Recibe notificaciones de Meta WhatsApp Cloud API")
 public class WhatsAppWebhookController {
 
-    @Value("${whatsapp.verify-token:quiro_webhook_secret_2026}")
+    private static final String HMAC_SHA256 = "HmacSHA256";
+    private static final String SIGNATURE_PREFIX = "sha256=";
+
+    @Value("${whatsapp.verify-token:}")
     private String verifyToken;
+
+    @Value("${whatsapp.app-secret:}")
+    private String appSecret;
+
+    @Value("${whatsapp.webhook.verify-signature:true}")
+    private boolean verifySignature;
 
     private final CitaRepository citaRepository;
     private final WhatsAppCloudService whatsAppCloudService;
+    private final ObjectMapper objectMapper;
 
-    public WhatsAppWebhookController(CitaRepository citaRepository, WhatsAppCloudService whatsAppCloudService) {
+    public WhatsAppWebhookController(
+            CitaRepository citaRepository,
+            WhatsAppCloudService whatsAppCloudService,
+            ObjectMapper objectMapper
+    ) {
         this.citaRepository = citaRepository;
         this.whatsAppCloudService = whatsAppCloudService;
+        this.objectMapper = objectMapper;
     }
 
     @GetMapping
@@ -40,7 +62,17 @@ public class WhatsAppWebhookController {
             @RequestParam("hub.verify_token") String token,
             @RequestParam("hub.challenge") String challenge) {
 
-        if ("subscribe".equals(mode) && verifyToken.equals(token)) {
+        if (verifyToken == null || verifyToken.isBlank()) {
+            log.warn("Webhook verify-token no configurado; rechazando verificación.");
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+
+        boolean tokenMatches = token != null && MessageDigest.isEqual(
+                verifyToken.getBytes(StandardCharsets.UTF_8),
+                token.getBytes(StandardCharsets.UTF_8)
+        );
+
+        if ("subscribe".equals(mode) && tokenMatches) {
             log.info("Webhook verificado con éxito.");
             return ResponseEntity.ok(challenge);
         } else {
@@ -52,8 +84,24 @@ public class WhatsAppWebhookController {
     @PostMapping
     @SuppressWarnings("unchecked")
     @org.springframework.transaction.annotation.Transactional
-    public ResponseEntity<Void> receiveMessage(@RequestBody Map<String, Object> payload) {
+    public ResponseEntity<Void> receiveMessage(
+            @RequestHeader(value = "X-Hub-Signature-256", required = false) String signatureHeader,
+            @RequestBody String rawPayload) {
+
+        if (verifySignature) {
+            if (appSecret == null || appSecret.isBlank()) {
+                log.error("whatsapp.app-secret no está configurado con verify-signature activo; rechazando webhook.");
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            }
+            if (!isValidSignature(rawPayload, signatureHeader, appSecret)) {
+                log.warn("Firma X-Hub-Signature-256 inválida o ausente en webhook de WhatsApp.");
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            }
+        }
+
         try {
+            Map<String, Object> payload = objectMapper.readValue(rawPayload, new TypeReference<>() {});
+
             List<Map<String, Object>> entry = (List<Map<String, Object>>) payload.get("entry");
             if (entry == null || entry.isEmpty()) return ResponseEntity.ok().build();
 
@@ -93,7 +141,7 @@ public class WhatsAppWebhookController {
                 return ResponseEntity.ok().build();
             }
 
-            log.info("Mensaje recibido de {} (Context: {}). Payload: {}", from, contextId, botonId);
+            log.debug("Mensaje de WhatsApp recibido de {} (Context: {}). Payload: {}", maskPhone(from), contextId, botonId);
 
             // Inyectamos el context para auditoría
             SecurityContextHolder.getContext().setAuthentication(
@@ -109,13 +157,13 @@ public class WhatsAppWebhookController {
             }
 
             if (citaDestino == null) {
-                log.warn("No se encontró cita programada para el teléfono {} y WAMID {}", from, contextId);
+                log.warn("No se encontró cita programada para remitente {} y WAMID {}", maskPhone(from), contextId);
                 return ResponseEntity.ok().build(); // Contestamos 200 siempre a Meta
             }
 
             String respuesta = botonId.toUpperCase();
             if (respuesta.contains("CONFIRMAR") || respuesta.contains("CONFIRMAR_CITA") || respuesta.contains("SI") || respuesta.contains("SÍ")) {
-                log.info("Cita ID {} confirmada por WhatsApp por el teléfono {}", citaDestino.getIdCita(), from);
+                log.info("Cita ID {} confirmada por WhatsApp.", citaDestino.getIdCita());
                 citaDestino.setConfirmadaWhatsapp(true);
                 citaRepository.save(citaDestino);
                 whatsAppCloudService.enviarMensajeTextoLibre(
@@ -126,12 +174,12 @@ public class WhatsAppWebhookController {
                 if (telRecepcion == null || telRecepcion.isBlank()) {
                     telRecepcion = citaDestino.getClinica().getTelefono();
                 }
-                String mensajeAtencion = "Vaya, lamentamos que no puedas asistir. Por favor, contacta con recepción al " + 
-                                         telRecepcion + " o a través del enlace https://wa.me/" + telRecepcion.replace("+", "").replace(" ", "") + 
+                String mensajeAtencion = "Vaya, lamentamos que no puedas asistir. Por favor, contacta con recepción al " +
+                                         telRecepcion + " o a través del enlace https://wa.me/" + telRecepcion.replace("+", "").replace(" ", "") +
                                          " para reagendar tu cita lo antes posible.";
                 whatsAppCloudService.enviarMensajeTextoLibre(citaDestino.getClinica(), from, mensajeAtencion);
             } else {
-                log.info("Mensaje no reconocido como acción de confirmación/cancelación: {}", respuesta);
+                log.debug("Mensaje de WhatsApp no reconocido como acción de confirmación/cancelación (Context: {}).", contextId);
             }
 
         } catch (Exception e) {
@@ -141,5 +189,33 @@ public class WhatsAppWebhookController {
         }
 
         return ResponseEntity.ok().build();
+    }
+
+    private boolean isValidSignature(String payload, String signatureHeader, String secret) {
+        if (payload == null || signatureHeader == null || !signatureHeader.startsWith(SIGNATURE_PREFIX)) {
+            return false;
+        }
+        try {
+            Mac mac = Mac.getInstance(HMAC_SHA256);
+            SecretKeySpec secretKeySpec = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), HMAC_SHA256);
+            mac.init(secretKeySpec);
+            byte[] computedHash = mac.doFinal(payload.getBytes(StandardCharsets.UTF_8));
+            String expectedSignature = SIGNATURE_PREFIX + HexFormat.of().formatHex(computedHash);
+
+            return MessageDigest.isEqual(
+                    expectedSignature.getBytes(StandardCharsets.UTF_8),
+                    signatureHeader.getBytes(StandardCharsets.UTF_8)
+            );
+        } catch (Exception e) {
+            log.error("Error calculando firma HMAC-SHA256 del webhook de WhatsApp: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    private String maskPhone(String phone) {
+        if (phone == null || phone.length() <= 4) {
+            return "****";
+        }
+        return "***" + phone.substring(phone.length() - 4);
     }
 }

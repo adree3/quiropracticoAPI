@@ -18,8 +18,10 @@ import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Collections;
 import com.example.quiropracticoapi.service.AuditoriaService;
+import lombok.extern.slf4j.Slf4j;
 import java.util.List;
 
+@Slf4j
 @Service
 public class AuditoriaServiceImpl implements AuditoriaService {
 
@@ -116,7 +118,7 @@ public class AuditoriaServiceImpl implements AuditoriaService {
                 clinicaRef.setIdClinica(tenantId);
             }
 
-            Auditoria log = Auditoria.builder()
+            Auditoria registroAuditoria = Auditoria.builder()
                     .clinica(clinicaRef)
                     .fechaHora(LocalDateTime.now())
                     .idUsuarioResponsable(idUsuario)
@@ -128,9 +130,9 @@ public class AuditoriaServiceImpl implements AuditoriaService {
                     .detalles(detalles)
                     .build();
 
-            auditoriaRepository.save(log);
+            auditoriaRepository.save(registroAuditoria);
         } catch (Exception e) {
-            System.err.println("Error guardando auditoría: " + e.getMessage());
+            log.error("Error guardando auditoría: {}", e.getMessage(), e);
         }
     }
 }
