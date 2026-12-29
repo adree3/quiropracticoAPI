@@ -46,6 +46,13 @@ public class WhatsAppCloudService {
         return full.replace("+", "").replace(" ", "").trim();
     }
 
+    private String maskPhone(String phone) {
+        if (phone == null || phone.length() <= 4) {
+            return "****";
+        }
+        return "***" + phone.substring(phone.length() - 4);
+    }
+
     private String getPhoneNumberId(Clinica clinica) {
         if (clinica != null && clinica.getWhatsappPhoneNumberId() != null && !clinica.getWhatsappPhoneNumberId().isBlank()) {
             return clinica.getWhatsappPhoneNumberId();
@@ -98,7 +105,8 @@ public class WhatsAppCloudService {
         );
 
         if (!whatsappEnabled) {
-            log.info("[SIMULADO] WhatsApp API no está habilitada. Payload a Meta ({}): {}", templateName, body);
+            log.info("[SIMULADO] WhatsApp API no está habilitada (template: {}, citaId: {}).", templateName, cita.getIdCita());
+            log.debug("[SIMULADO] Payload WhatsApp ({}): {}", templateName, body);
             return "wamid.SIMULATED_" + System.currentTimeMillis();
         }
 
@@ -135,7 +143,8 @@ public class WhatsAppCloudService {
         );
 
         if (!whatsappEnabled) {
-            log.info("[SIMULADO] WhatsApp Texto Libre a {}: {}", telefonoDestino, body);
+            log.info("[SIMULADO] WhatsApp API no está habilitada (mensaje libre a {}).", maskPhone(telefonoDestino));
+            log.debug("[SIMULADO] Payload WhatsApp Texto Libre a {}: {}", maskPhone(telefonoDestino), body);
             return;
         }
 
@@ -147,7 +156,7 @@ public class WhatsAppCloudService {
                     .retrieve()
                     .toBodilessEntity();
         } catch (Exception e) {
-            log.error("Error al enviar mensaje libre por WhatsApp a {}: {}", telefonoDestino, e.getMessage());
+            log.error("Error al enviar mensaje libre por WhatsApp a {}: {}", maskPhone(telefonoDestino), e.getMessage());
         }
     }
 }
