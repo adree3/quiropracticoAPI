@@ -212,7 +212,6 @@ public class ClienteServiceImpl implements ClienteService {
 
         Long tenantId = com.example.quiropracticoapi.config.TenantContext.getTenantId();
 
-        log.info("[DEBUG-TENANT] Servicio: ClienteServiceImpl | TenantContext: {} | Texto: {}", tenantId, texto);
         // Búsqueda normal optimizada (Sin N+1)
         Page<ClienteDetalleProjection> projectionPage = clienteRepository.findClientesOptimized(
             activo, texto, tenantId, ultimaCitaDesde, pageable
