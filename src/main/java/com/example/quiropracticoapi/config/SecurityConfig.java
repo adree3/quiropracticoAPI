@@ -2,12 +2,15 @@ package com.example.quiropracticoapi.config;
 
 import com.example.quiropracticoapi.service.impl.CustomUserDetailsService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.AuthenticationProvider;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -25,18 +28,28 @@ import java.util.List;
 
 @Configuration
 @EnableWebSecurity
+@EnableMethodSecurity
 public class SecurityConfig {
 
     private final CustomUserDetailsService userDetailsService;
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final Environment environment;
 
-    @org.springframework.beans.factory.annotation.Value("${cors.allowed-origins:http://localhost:*,http://127.0.0.1:*}")
+    @Value("${cors.allowed-origins:http://localhost:*,http://127.0.0.1:*}")
     private String corsAllowedOrigins;
 
+    @Value("${springdoc.swagger-ui.enabled:true}")
+    private boolean swaggerUiEnabled;
+
     @Autowired
-    public SecurityConfig(CustomUserDetailsService userDetailsService, JwtAuthenticationFilter jwtAuthenticationFilter) {
+    public SecurityConfig(
+            CustomUserDetailsService userDetailsService,
+            JwtAuthenticationFilter jwtAuthenticationFilter,
+            Environment environment
+    ) {
         this.userDetailsService = userDetailsService;
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+        this.environment = environment;
     }
 
     @Bean
@@ -60,20 +73,26 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        boolean isProd = Arrays.asList(environment.getActiveProfiles()).contains("prod");
+
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/login").permitAll()
-                        .requestMatchers("/api/public/**").permitAll()
-                        .requestMatchers("/swagger-ui/**", "/v3/api-docs/**", "/swagger-ui.html").permitAll()
-                        .requestMatchers("/api/webhooks/whatsapp/**").permitAll()
-                        .requestMatchers("/api/stats/**").hasAnyAuthority("ROLE_admin", "ROLE_super_admin", "ROLE_doctor")
-                        .requestMatchers("/api/auth/**").hasAnyAuthority("ROLE_admin", "ROLE_super_admin", "ROLE_doctor")
-                        .requestMatchers("/api/auditoria/**").hasAnyAuthority("ROLE_admin", "ROLE_super_admin", "ROLE_doctor")
-                        .requestMatchers("/ws-kiosk/**").permitAll()
-                        .anyRequest().authenticated()
-                )
+                .authorizeHttpRequests(auth -> {
+                    auth.requestMatchers("/actuator/health").permitAll();
+                    auth.requestMatchers("/api/auth/login").permitAll();
+                    auth.requestMatchers("/api/public/**").permitAll();
+                    if (!isProd && swaggerUiEnabled) {
+                        auth.requestMatchers("/swagger-ui/**", "/v3/api-docs/**", "/swagger-ui.html").permitAll();
+                    }
+                    auth.requestMatchers("/api/webhooks/whatsapp/**").permitAll();
+                    auth.requestMatchers("/api/stats/**").hasAnyAuthority("ROLE_admin", "ROLE_super_admin", "ROLE_doctor");
+                    auth.requestMatchers("/api/auth/**").hasAnyAuthority("ROLE_admin", "ROLE_super_admin", "ROLE_doctor");
+                    auth.requestMatchers("/api/auditoria/**").hasAnyAuthority("ROLE_admin", "ROLE_super_admin");
+                    auth.requestMatchers("/api/clinicas/settings/**").hasAnyAuthority("ROLE_admin", "ROLE_super_admin");
+                    auth.requestMatchers("/ws-kiosk/**").permitAll();
+                    auth.anyRequest().authenticated();
+                })
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS)
                 )
